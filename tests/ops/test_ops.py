@@ -7055,6 +7055,26 @@ async def test_amin(x: Tensor, dims: list[int], keepdim: bool):
 
 
 @pytest.mark.parametrize(
+    "op",
+    [
+        lambda x: x.amax(),
+        lambda x: x.amin(),
+        lambda x: torch.amax(x, [], keepdim=True),
+        lambda x: torch.amin(x, [], keepdim=True),
+        lambda x: torch.amax(x, -1),
+        lambda x: torch.amin(x, -1, keepdim=True),
+    ],
+)
+@pytest.mark.parametrize("x", [torch.randn(8, 32), torch.randn(4, 5, 6)])
+async def test_amax_amin_all_dims(x: Tensor, op: Any) -> None:
+    class AmaxAminAllDims(nn.Module):
+        def forward(self, x: Tensor) -> Tensor:
+            return op(x)
+
+    await validate_numerical_output(model=AmaxAminAllDims(), x=x)
+
+
+@pytest.mark.parametrize(
     "x,shape",
     [
         # Flatten 2D to 1D
