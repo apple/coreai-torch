@@ -7048,7 +7048,7 @@ async def test_amin(x: Tensor, dims: list[int], keepdim: bool):
 
         def forward(self, x: Tensor) -> Tensor:
             # Add second output without `keepdim` arg to ensure logic surrounding the length of the node args list is sound
-            return torch.amin(x, dims, keepdim=keepdim), torch.amax(x, dims)
+            return torch.amin(x, dims, keepdim=keepdim), torch.amin(x, dims)
 
     model = AminModel()
     await validate_numerical_output(model=model, x=x)
