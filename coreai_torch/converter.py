@@ -37,6 +37,7 @@ from typing_extensions import Self
 from .__version__ import __version__
 from ._aten_to_core import _aten_to_core_resolver, _higher_order_resolver
 from ._composite_declaration import generate_composite_decl
+from ._compression._intx import pack_intx, pack_uintx
 from ._compression.utils import inject_subbyte_tensors
 from ._custom_to_core import _custom_to_core_resolver
 from ._debug_locations import _DebugInfoRecorder
@@ -647,6 +648,17 @@ class TorchConverter:
         getattr(torch, "float4_e2m1fn_x2", None),
     }
 
+    # torch sub-byte integer dtypes (stored one value per byte), with the byte dtype
+    # to view them as, the packer and the bit width.
+    _RAW_SUB_BYTE_DTYPES = {
+        torch.uint2: (torch.uint8, pack_uintx, 2),  # type: ignore[attr-defined]
+        torch.uint4: (torch.uint8, pack_uintx, 4),  # type: ignore[attr-defined]
+    }
+    # Same guard as _type_mapping.py: older torch has no signed sub-byte dtypes.
+    if hasattr(torch, "int4"):
+        _RAW_SUB_BYTE_DTYPES[torch.int2] = (torch.int8, pack_intx, 2)  # type: ignore[attr-defined]
+        _RAW_SUB_BYTE_DTYPES[torch.int4] = (torch.int8, pack_intx, 4)
+
     def _constant_from_tensor(self, tensor: Tensor) -> Value:
         """Create a coreai.constant value.
 
@@ -664,7 +676,12 @@ class TorchConverter:
             tensor = tensor.elem
         cpu_tensor = tensor.detach().cpu().contiguous()
 
-        if torch_dtype in (
+        if cpu_tensor.dtype in self._RAW_SUB_BYTE_DTYPES:
+            # numpy has no sub-byte dtypes, so pack the values as IntxTensor and
+            # UintxTensor do.
+            byte_dtype, pack, nbits = self._RAW_SUB_BYTE_DTYPES[cpu_tensor.dtype]
+            np_array = pack(cpu_tensor.view(byte_dtype), nbits).numpy()
+        elif torch_dtype in (
             torch.float8_e4m3fn,
             torch.float8_e5m2,
             torch.float8_e8m0fnu,
