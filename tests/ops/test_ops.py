@@ -6492,6 +6492,35 @@ async def test_logcumsumexp_fp16_range(values: list[float]) -> None:
     await validate_numerical_output(model=model, x=x)
 
 
+_INF = float("inf")
+_NAN = float("nan")
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+@pytest.mark.parametrize(
+    "values",
+    [
+        [-_INF, -_INF],
+        [-_INF, 0.0],
+        [0.0, _INF],
+        [_INF, 0.0],
+        [-_INF, _INF],
+        [_INF, _INF],
+        # A finite value before +inf keeps its own result.
+        [1000.0, _INF],
+        [5.0, -_INF, 3.0],
+        # NaN affects its own and later positions only.
+        [0.0, _NAN, 1.0],
+        [_NAN, 0.0],
+    ],
+)
+async def test_logcumsumexp_non_finite(values: list[float], dtype: torch.dtype) -> None:
+    """Infinities and NaN give PyTorch's result, not NaN from inf - inf."""
+    x = torch.tensor([values], dtype=dtype)
+    model = _LogcumsumexpModel(-1).eval()
+    await validate_numerical_output(model=model, x=x)
+
+
 class TestUpsampleNearest2d:
     """Test suite for aten.upsample_nearest2d.vec → coreai.interpolate (nearest_neighbor)."""
 

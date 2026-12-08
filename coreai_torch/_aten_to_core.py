@@ -2974,13 +2974,16 @@ def replace_cumsum(values_map: dict[str, Value], node: fx.Node, loc: Location) -
 def replace_logcumsumexp(
     values_map: dict[str, Value], node: fx.Node, loc: Location
 ) -> Value:
-    """Converts aten.logcumsumexp to max(x) + log(cumsum(exp(x - max(x)))).
+    """Converts aten.logcumsumexp to m + log(cumsum(exp(x - m))).
 
-    The max is taken over the whole scan axis, so every exponent is <= 0 and
-    cannot overflow. fp16 inputs are computed in fp32: in fp16, exp(x - max(x))
-    underflows to 0 once a position lies about 17 below a later maximum, which
-    would turn that position's finite result into -inf. In fp32 the same
-    happens only beyond a gap of about 100.
+    m is the largest finite value on the scan axis (0 if there is none), so
+    every finite exponent is <= 0 and cannot overflow. Taking m over finite
+    values only keeps inf - inf out of the shift: an infinity or NaN then
+    passes through exp and the cumulative sum as it does in PyTorch, affecting
+    only its own and later positions. fp16 inputs are computed in fp32: in
+    fp16, exp(x - m) underflows to 0 once a position lies about 17 below a
+    later maximum, which would turn that position's finite result into -inf.
+    In fp32 the same happens only beyond a gap of about 100.
     """
     x = _get_operand(values_map, node, 0)
     dim = node.args[1]
@@ -2988,9 +2991,17 @@ def replace_logcumsumexp(
     target_type = get_output_element_type_from_node(node)
     if x.type.element_type != target_type:
         x = coreai.cast(x, target_type)
-    x, _, use_fp32 = prepare_compute_type_for_norm(x, target_type, loc)
+    x, compute_type, use_fp32 = prepare_compute_type_for_norm(x, target_type, loc)
 
-    max_x = coreai.reduce_max(x, [dim])
+    pos_inf = coreai.constant(float("inf"), dtype=compute_type)
+    neg_inf = coreai.constant(float("-inf"), dtype=compute_type)
+    zero = coreai.constant(0.0, dtype=compute_type)
+    # False for +-inf and for NaN, which compares false with everything.
+    is_finite = coreai.broadcasting_greater(pos_inf, coreai.abs_(x))
+    max_x = coreai.reduce_max(coreai.broadcasting_where(is_finite, x, neg_inf), [dim])
+    max_x = coreai.broadcasting_where(
+        coreai.broadcasting_equal(max_x, neg_inf), zero, max_x
+    )
     exp_shifted = coreai.exp(coreai.broadcasting_sub(x, max_x))
     cum = coreai.scan(exp_shifted, np.uint32(dim), False, combiner="sum")
     result = coreai.broadcasting_add(coreai.log(cum), max_x)
