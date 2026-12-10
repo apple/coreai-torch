@@ -2996,9 +2996,10 @@ def replace_logcumsumexp(
     pos_inf = coreai.constant(float("inf"), dtype=compute_type)
     neg_inf = coreai.constant(float("-inf"), dtype=compute_type)
     zero = coreai.constant(0.0, dtype=compute_type)
-    # False for +-inf and for NaN, which compares false with everything.
-    is_finite = coreai.broadcasting_greater(pos_inf, coreai.abs_(x))
-    max_x = coreai.reduce_max(coreai.broadcasting_where(is_finite, x, neg_inf), [dim])
+    # +inf and NaN (which compares false with everything) become -inf, so the
+    # max is the largest finite value; -inf passes through unchanged.
+    below_inf = coreai.broadcasting_greater(pos_inf, x)
+    max_x = coreai.reduce_max(coreai.broadcasting_where(below_inf, x, neg_inf), [dim])
     max_x = coreai.broadcasting_where(
         coreai.broadcasting_equal(max_x, neg_inf), zero, max_x
     )
