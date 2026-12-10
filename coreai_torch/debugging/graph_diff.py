@@ -909,11 +909,11 @@ def _describe_modification(
     source_label = source_labels.get(src_id, Label())
     target_label = target_labels.get(tgt_id, Label())
     if source_label != target_label:
-        for field in fields(Label):
-            before = getattr(source_label, field.name)
-            after = getattr(target_label, field.name)
+        for label_field in fields(Label):
+            before = getattr(source_label, label_field.name)
+            after = getattr(target_label, label_field.name)
             if before != after:
-                return f"{field.name}: {before or '-'}\u2192{after or '-'}"
+                return f"{label_field.name}: {before or '-'}\u2192{after or '-'}"
 
         return "label differs"
 
