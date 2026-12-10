@@ -6492,6 +6492,39 @@ async def test_logcumsumexp_fp16_range(values: list[float]) -> None:
     await validate_numerical_output(model=model, x=x)
 
 
+@pytest.mark.parametrize("dim", [0, -1])
+async def test_logcumsumexp_0d(dim: int) -> None:
+    """A 0-d input is returned unchanged, as in PyTorch."""
+    x = torch.tensor(1.5)
+    model = _LogcumsumexpModel(dim).eval()
+    await validate_numerical_output(model=model, x=x)
+
+
+@pytest.mark.ir
+def test_logcumsumexp_empty_axis() -> None:
+    """An empty scan axis returns the empty input, with no reduce_max over it."""
+    # reduce_max over an empty axis crashes the Core AI compiler, and the
+    # runtime cannot take an empty input, so the IR is checked instead.
+    model = _LogcumsumexpModel(1).eval()
+    x = torch.zeros(3, 0, 4)
+    exported = torch.export.export(model, args=(x,)).run_decompositions()
+    coreai_program = TorchConverter().add_exported_program(exported).to_coreai()
+    check_file = """
+        // CHECK-NOT: coreai.reduce_max
+        // CHECK: coreai.output %arg0
+    """
+    filecheck_pattern(str(coreai_program), check_file=check_file)
+
+
+async def test_logcumsumexp_bf16_long_axis() -> None:
+    """bf16 inputs keep accumulating past 256 equal terms."""
+    # In bf16, 256 + 1 rounds back to 256: a lowering that sums in bf16
+    # stays at log(256) from position 256 on, where PyTorch reaches log(512).
+    x = torch.zeros(512, dtype=torch.bfloat16)
+    model = _LogcumsumexpModel(0).eval()
+    await validate_numerical_output(model=model, x=x)
+
+
 _INF = float("inf")
 _NAN = float("nan")
 _F32_MAX = torch.finfo(torch.float32).max

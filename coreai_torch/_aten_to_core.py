@@ -11,6 +11,8 @@ import torch.fx as fx
 from coreai._compiler.dialects import coreai
 from coreai._compiler.ir import (
     Attribute,
+    BF16Type,
+    F16Type,
     F32Type,
     F64Type,
     IntegerType,
@@ -2980,18 +2982,31 @@ def replace_logcumsumexp(
     every finite exponent is <= 0 and cannot overflow. Taking m over finite
     values only keeps inf - inf out of the shift: an infinity or NaN then
     passes through exp and the cumulative sum as it does in PyTorch, affecting
-    only its own and later positions. fp16 inputs are computed in fp32: in
-    fp16, exp(x - m) underflows to 0 once a position lies about 17 below a
-    later maximum, which would turn that position's finite result into -inf.
-    In fp32 the same happens only beyond a gap of about 100.
+    only its own and later positions. fp16 and bf16 inputs are computed in
+    fp32. In fp16, exp(x - m) underflows to 0 once a position lies about 17
+    below a later maximum, which would turn that position's finite result into
+    -inf. In fp32 such a position loses precision from a gap of about 100 and
+    becomes -inf beyond about 104. bf16 keeps 8 significant bits, so its
+    cumulative sum would stop growing once each new term is below about 1/256
+    of the sum.
     """
     x = _get_operand(values_map, node, 0)
-    dim = node.args[1]
-    dim = dim + x.type.rank if dim < 0 else dim
     target_type = get_output_element_type_from_node(node)
     if x.type.element_type != target_type:
         x = coreai.cast(x, target_type)
-    x, compute_type, use_fp32 = prepare_compute_type_for_norm(x, target_type, loc)
+    if x.type.rank == 0:
+        # A 0-d input (dim 0 or -1) is its own logcumsumexp.
+        return x
+    dim = node.args[1]
+    dim = dim + x.type.rank if dim < 0 else dim
+    if x.type.shape[dim] == 0:
+        # The result is empty too; reduce_max over an empty axis crashes the
+        # Core AI compiler.
+        return x
+    use_fp32 = target_type in (F16Type.get(), BF16Type.get())
+    compute_type = F32Type.get() if use_fp32 else target_type
+    if use_fp32:
+        x = coreai.cast(x, compute_type)
 
     pos_inf = coreai.constant(float("inf"), dtype=compute_type)
     neg_inf = coreai.constant(float("-inf"), dtype=compute_type)
@@ -3750,7 +3765,6 @@ _aten_to_core_resolver: dict[str, Callable[..., Any]] = {
     "cos.default": replace_unary_ops,
     "cosh.default": replace_unary_ops,
     "cumsum.default": replace_cumsum,
-    "logcumsumexp.default": replace_logcumsumexp,
     "div.Scalar": replace_truediv,
     "div.Tensor": replace_truediv,
     "div.Tensor_mode": replace_div_tensor_mode,
@@ -3798,6 +3812,7 @@ _aten_to_core_resolver: dict[str, Callable[..., Any]] = {
     "log10.default": replace_log10,
     "log1p.default": replace_log1p,
     "log2.default": replace_log2,
+    "logcumsumexp.default": replace_logcumsumexp,
     "logical_and.default": replace_binary_logical_ops,
     "logical_not.default": replace_logical_not,
     "logical_or.default": replace_binary_logical_ops,
