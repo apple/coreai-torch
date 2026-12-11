@@ -6550,6 +6550,28 @@ async def test_logcumsumexp_non_finite(values: list[float]) -> None:
     await validate_numerical_output(model=model, x=x)
 
 
+@pytest.mark.parametrize(
+    "values,dtype,atol",
+    [
+        # exp(0 - 200) underflows in fp32; position 0 is its own maximum.
+        ([0.0, 200.0], torch.float32, 1e-2),
+        ([0.0, 200.0], torch.float16, 1e-2),
+        # A mask value before a 0.
+        ([-1e9, 0.0], torch.float32, 1e-2),
+        # Both terms of position 1 underflow; it returns the running maximum
+        # -110, log(2) below the exact -109.31.
+        ([-110.0, -110.0, 0.0], torch.float32, math.log(2) + 1e-3),
+    ],
+)
+async def test_logcumsumexp_large_gap(
+    values: list[float], dtype: torch.dtype, atol: float
+) -> None:
+    """A position far below a later maximum is finite, not -inf."""
+    x = torch.tensor([values], dtype=dtype)
+    model = _LogcumsumexpModel(-1).eval()
+    await validate_numerical_output(model=model, x=x, atol=atol)
+
+
 class TestUpsampleNearest2d:
     """Test suite for aten.upsample_nearest2d.vec → coreai.interpolate (nearest_neighbor)."""
 

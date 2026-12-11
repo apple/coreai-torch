@@ -2976,7 +2976,7 @@ def replace_cumsum(values_map: dict[str, Value], node: fx.Node, loc: Location) -
 def replace_logcumsumexp(
     values_map: dict[str, Value], node: fx.Node, loc: Location
 ) -> Value:
-    """Converts aten.logcumsumexp to m + log(cumsum(exp(x - m))).
+    """Converts aten.logcumsumexp to max(m + log(cumsum(exp(x - m))), cummax(x)).
 
     m is the largest finite value on the scan axis (0 if there is none), so
     every finite exponent is <= 0 and cannot overflow. Taking m over finite
@@ -2984,11 +2984,15 @@ def replace_logcumsumexp(
     passes through exp and the cumulative sum as it does in PyTorch, affecting
     only its own and later positions. fp16 and bf16 inputs are computed in
     fp32. In fp16, exp(x - m) underflows to 0 once a position lies about 17
-    below a later maximum, which would turn that position's finite result into
-    -inf. In fp32 such a position loses precision from a gap of about 100 and
-    becomes -inf beyond about 104. bf16 keeps 8 significant bits, so its
-    cumulative sum would stop growing once each new term is below about 1/256
-    of the sum.
+    below a later maximum. bf16 keeps 8 significant bits, so its cumulative
+    sum would stop growing once each new term is below about 1/256 of the sum.
+
+    In fp32, a position far below a later maximum loses precision from a gap
+    of about 87 (fp32 subnormals; 0.02 at a gap of 100), and beyond about 104
+    its terms underflow to 0, which would make its result -inf. The running
+    maximum cummax(x) floors the result: logcumsumexp(x)[i] lies between
+    cummax(x)[i] and cummax(x)[i] + log(i + 1), so a position whose terms
+    underflowed is off by at most log(i + 1) instead of being -inf.
     """
     x = _get_operand(values_map, node, 0)
     target_type = get_output_element_type_from_node(node)
@@ -3021,6 +3025,10 @@ def replace_logcumsumexp(
     exp_shifted = coreai.exp(coreai.broadcasting_sub(x, max_x))
     cum = coreai.scan(exp_shifted, np.uint32(dim), False, combiner="sum")
     result = coreai.broadcasting_add(coreai.log(cum), max_x)
+    # logcumsumexp(x)[i] >= max(x[:i+1]); this floor replaces the -inf of a
+    # position whose terms all underflowed under the axis-wide shift.
+    run_max = coreai.scan(x, np.uint32(dim), False, combiner="max")
+    result = coreai.broadcasting_maximum(result, run_max)
 
     if use_fp32:
         result = coreai.cast(result, target_type)
