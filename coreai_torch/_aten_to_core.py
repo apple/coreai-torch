@@ -11,6 +11,8 @@ import torch.fx as fx
 from coreai._compiler.dialects import coreai
 from coreai._compiler.ir import (
     Attribute,
+    BF16Type,
+    F16Type,
     F32Type,
     F64Type,
     IntegerType,
@@ -2971,6 +2973,68 @@ def replace_cumsum(values_map: dict[str, Value], node: fx.Node, loc: Location) -
     return coreai.scan(x, np.uint32(dim), False, combiner="sum")
 
 
+def replace_logcumsumexp(
+    values_map: dict[str, Value], node: fx.Node, loc: Location
+) -> Value:
+    """Converts aten.logcumsumexp to max(m + log(cumsum(exp(x - m))), cummax(x)).
+
+    m is the largest finite value on the scan axis (0 if there is none), so
+    every finite exponent is <= 0 and cannot overflow. Taking m over finite
+    values only keeps inf - inf out of the shift: an infinity or NaN then
+    passes through exp and the cumulative sum as it does in PyTorch, affecting
+    only its own and later positions. fp16 and bf16 inputs are computed in
+    fp32. In fp16, exp(x - m) underflows to 0 once a position lies about 17
+    below a later maximum. bf16 keeps 8 significant bits, so its cumulative
+    sum would stop growing once each new term is below about 1/256 of the sum.
+
+    In fp32, a position far below a later maximum loses precision from a gap
+    of about 87 (fp32 subnormals; 0.02 at a gap of 100), and beyond about 104
+    its terms underflow to 0, which would make its result -inf. The running
+    maximum cummax(x) floors the result: logcumsumexp(x)[i] lies between
+    cummax(x)[i] and cummax(x)[i] + log(i + 1), so a position whose terms
+    underflowed is off by at most log(i + 1) instead of being -inf.
+    """
+    x = _get_operand(values_map, node, 0)
+    target_type = get_output_element_type_from_node(node)
+    if x.type.element_type != target_type:
+        x = coreai.cast(x, target_type)
+    if x.type.rank == 0:
+        # A 0-d input (dim 0 or -1) is its own logcumsumexp.
+        return x
+    dim = node.args[1]
+    dim = dim + x.type.rank if dim < 0 else dim
+    if x.type.shape[dim] == 0:
+        # The result is empty too; reduce_max over an empty axis crashes the
+        # Core AI compiler.
+        return x
+    use_fp32 = target_type in (F16Type.get(), BF16Type.get())
+    compute_type = F32Type.get() if use_fp32 else target_type
+    if use_fp32:
+        x = coreai.cast(x, compute_type)
+
+    pos_inf = coreai.constant(float("inf"), dtype=compute_type)
+    neg_inf = coreai.constant(float("-inf"), dtype=compute_type)
+    zero = coreai.constant(0.0, dtype=compute_type)
+    # +inf and NaN (which compares false with everything) become -inf, so the
+    # max is the largest finite value; -inf passes through unchanged.
+    below_inf = coreai.broadcasting_greater(pos_inf, x)
+    max_x = coreai.reduce_max(coreai.broadcasting_where(below_inf, x, neg_inf), [dim])
+    max_x = coreai.broadcasting_where(
+        coreai.broadcasting_equal(max_x, neg_inf), zero, max_x
+    )
+    exp_shifted = coreai.exp(coreai.broadcasting_sub(x, max_x))
+    cum = coreai.scan(exp_shifted, np.uint32(dim), False, combiner="sum")
+    result = coreai.broadcasting_add(coreai.log(cum), max_x)
+    # logcumsumexp(x)[i] >= max(x[:i+1]); this floor replaces the -inf of a
+    # position whose terms all underflowed under the axis-wide shift.
+    run_max = coreai.scan(x, np.uint32(dim), False, combiner="max")
+    result = coreai.broadcasting_maximum(result, run_max)
+
+    if use_fp32:
+        result = coreai.cast(result, target_type)
+    return result
+
+
 def replace_upsample_bilinear2d_vec(
     values_map: dict[str, Value], node: fx.Node, loc: Location
 ) -> Value:
@@ -3756,6 +3820,7 @@ _aten_to_core_resolver: dict[str, Callable[..., Any]] = {
     "log10.default": replace_log10,
     "log1p.default": replace_log1p,
     "log2.default": replace_log2,
+    "logcumsumexp.default": replace_logcumsumexp,
     "logical_and.default": replace_binary_logical_ops,
     "logical_not.default": replace_logical_not,
     "logical_or.default": replace_binary_logical_ops,

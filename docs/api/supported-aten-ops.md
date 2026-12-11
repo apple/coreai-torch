@@ -91,6 +91,7 @@ This page lists every PyTorch ATen operator that `TorchConverter` lowers to Core
 | `log10.default` | |
 | `log1p.default` | |
 | `log2.default` | |
+| `logcumsumexp.default` | Max-shifted `exp` and `coreai.scan` sum, floored at the running maximum; fp16 and bf16 inputs computed in fp32; a position more than about 104 below a later maximum on the axis returns the running maximum, at most `log(i + 1)` below the exact value |
 | `logical_and.default` | |
 | `logical_not.default` | |
 | `logical_or.default` | |
