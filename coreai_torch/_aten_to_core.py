@@ -44,6 +44,7 @@ from ._utils import (
     process_expanded_indices,
     process_indices_with_transpose,
     resolve_slice_arg,
+    to_rank1_int32,
     to_uint32_perm,
     upsample_align_corners_scale_offset,
     upsample_build_output_shape_dynamic,
@@ -1798,7 +1799,11 @@ def replace_index_select(
 ) -> Value:
     """Converts aten.index_select to coreai.gather_along_axis."""
     x, indices = _get_operands(values_map, node, [0, 2])
-    dim = node.args[1]
+    return _index_select(x, indices, node.args[1])
+
+
+def _index_select(x: Value, indices: Value, dim: int) -> Value:
+    """Gather the 1D ``indices`` of ``x`` along ``dim``."""
     dim = dim + x.type.rank if dim < 0 else dim
 
     # Reshape 1D index [N] to [1,...,N,...,1] then broadcast to input shape at dim
@@ -3086,10 +3091,91 @@ def replace_upsample_bilinear2d_vec(
     )
 
 
+def _is_integer_upscale(scale: float) -> bool:
+    return scale >= 1.0 and float(scale).is_integer()
+
+
+def _nearest_source_indices(
+    input_size: int, output_size: int, scale_factor: float | None
+) -> np.ndarray:
+    """Source index of each output position, matching ATen's ``nearest_idx``."""
+    dst = np.arange(output_size, dtype=np.int64)
+    if output_size == input_size:
+        return dst.astype(np.int32)
+    if output_size == 2 * input_size:
+        return (dst >> 1).astype(np.int32)
+    if scale_factor is not None and scale_factor > 0:
+        scale = np.float32(1.0 / scale_factor)
+    else:
+        scale = np.float32(input_size) / np.float32(output_size)
+    src = np.floor(dst.astype(np.float32) * scale).astype(np.int64)
+    return np.minimum(src, input_size - 1).astype(np.int32)
+
+
+def _nearest_source_indices_runtime(
+    x: Value, dim: int, output_size: int | Value, scale_factor: float | None
+) -> Value:
+    """Runtime form of ``_nearest_source_indices`` for dynamic sizes.
+
+    Same float32 arithmetic as ATen: ``min(floor(dst * scale), in - 1)``.
+    """
+    in_size = get_dim_size_int32(x, dim)
+    out_size = (
+        coreai.constant([output_size], dtype=np.int32)
+        if isinstance(output_size, int)
+        else to_rank1_int32(output_size)
+    )
+    dst = coreai.range_(
+        coreai.constant(0, dtype=np.int32),
+        coreai.shrink_dims(out_size, [0]),
+        coreai.constant(1, dtype=np.int32),
+    )
+    if scale_factor is not None and scale_factor > 0:
+        scale = coreai.constant([np.float32(1.0 / scale_factor)], dtype=np.float32)
+    else:
+        scale = coreai.broadcasting_divide(
+            coreai.cast(in_size, np.float32), coreai.cast(out_size, np.float32)
+        )
+    src = coreai.broadcasting_floor_divide(
+        coreai.broadcasting_mul(coreai.cast(dst, np.float32), scale),
+        coreai.constant(1.0, dtype=np.float32),
+    )
+    last = coreai.broadcasting_sub(in_size, coreai.constant([1], dtype=np.int32))
+    return coreai.broadcasting_minimum(coreai.cast(src, np.int32), last)
+
+
+def _nearest_gather(
+    x: Value,
+    out_h: int | Value,
+    out_w: int | Value,
+    scale_h: float | None,
+    scale_w: float | None,
+) -> Value:
+    """Nearest upsampling of an NCHW tensor as one gather per spatial dim."""
+    indices = []
+    for dim, out, scale in ((2, out_h, scale_h), (3, out_w, scale_w)):
+        in_size = x.type.shape[dim]
+        if in_size >= 0 and isinstance(out, int):
+            indices.append(
+                coreai.constant(
+                    _nearest_source_indices(in_size, out, scale), dtype=np.int32
+                )
+            )
+        else:
+            indices.append(_nearest_source_indices_runtime(x, dim, out, scale))
+    return _index_select(_index_select(x, indices[0], 2), indices[1], 3)
+
+
 def replace_upsample_nearest2d_vec(
     values_map: dict[str, Value], node: fx.Node, loc: Location
 ) -> Value:
-    """Converts aten.upsample_nearest2d.vec to coreai.interpolate with nearest_neighbor mode.
+    """Converts aten.upsample_nearest2d.vec to nearest-neighbor resampling.
+
+    ``coreai.interpolate`` in nearest_neighbor mode rounds half-pixel source
+    coordinates. That agrees with PyTorch's ``floor(dst * in / out)`` only
+    when each output dim is an integer multiple of its input dim, so only
+    those cases lower to ``coreai.interpolate``. Every other ratio, and every
+    ratio not known at compile time, lowers to exact index gathers.
     Either output_size or scale_factors must be provided.
     """
     x = _get_operand(values_map, node, 0)
@@ -3109,25 +3195,18 @@ def replace_upsample_nearest2d_vec(
     spatial_dynamic = input_h < 0 or input_w < 0
 
     if output_size is not None:
-        # output_size elements can be static ints or dynamic fx.Nodes
-        output_size_dynamic = any(isinstance(s, fx.Node) for s in output_size)
-        if output_size_dynamic:
+        if any(isinstance(s, fx.Node) for s in output_size):
             out_h_val = values_map[output_size[0].name]
             out_w_val = values_map[output_size[1].name]
-            output_shape_val = upsample_build_output_shape_dynamic(
-                x, out_h_val, out_w_val
-            )
-            scale_val = upsample_halfpixel_scale(x, out_h_val, out_w_val)
-        elif any_dynamic:
-            # Static output_size but dynamic input dims — use helpers
-            out_h, out_w = int(output_size[0]), int(output_size[1])
+            return _nearest_gather(x, out_h_val, out_w_val, None, None)
+        out_h, out_w = int(output_size[0]), int(output_size[1])
+        if spatial_dynamic or out_h % input_h or out_w % input_w:
+            return _nearest_gather(x, out_h, out_w, None, None)
+        if any_dynamic:
             output_shape_val = upsample_build_output_shape_dynamic(x, out_h, out_w)
-            scale_val = upsample_halfpixel_scale(x, out_h, out_w)
         else:
-            # Fully static — Python math
-            out_h, out_w = int(output_size[0]), int(output_size[1])
             output_shape_val = [input_n, input_c, out_h, out_w]
-            scale_val = [1.0, 1.0, out_h / input_h, out_w / input_w]
+        scale_val = [1.0, 1.0, out_h / input_h, out_w / input_w]
     else:
         scale_h_f = float(scale_factors[0])
         scale_w_f = float(scale_factors[1])
@@ -3135,16 +3214,17 @@ def replace_upsample_nearest2d_vec(
             _, _, out_h_int, out_w_int = upsample_runtime_output_hw_from_scale_dynamic(
                 x, scale_h_f, scale_w_f
             )
+        else:
+            out_h_int = int(input_h * scale_h_f)
+            out_w_int = int(input_w * scale_w_f)
+        if not (_is_integer_upscale(scale_h_f) and _is_integer_upscale(scale_w_f)):
+            return _nearest_gather(x, out_h_int, out_w_int, scale_h_f, scale_w_f)
+        if any_dynamic:
             output_shape_val = upsample_build_output_shape_dynamic(
                 x, out_h_int, out_w_int
             )
         else:
-            out_h = int(input_h * scale_h_f)
-            out_w = int(input_w * scale_w_f)
-            if any_dynamic:
-                output_shape_val = upsample_build_output_shape_dynamic(x, out_h, out_w)
-            else:
-                output_shape_val = [input_n, input_c, out_h, out_w]
+            output_shape_val = [input_n, input_c, out_h_int, out_w_int]
         scale_val = [1.0, 1.0, scale_h_f, scale_w_f]
 
     return coreai.interpolate(
