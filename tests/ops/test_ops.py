@@ -6474,6 +6474,16 @@ class TestUpsampleNearest2d:
             ((2, 3, 4, 4), None, (2.0, 2.0), torch.float32, (0, 1, 2, 3)),
             # Dynamic spatial with asymmetric scale_factors
             ((2, 3, 4, 6), None, (2.0, 3.0), torch.float32, (2, 3)),
+            # Non-integer ratios where half-pixel rounding and PyTorch's
+            # floor(dst * in / out) pick different source rows
+            ((1, 3, 7, 9), (11, 13), None, torch.float32, ()),
+            ((1, 2, 50, 84), (100, 167), None, torch.float32, ()),
+            ((1, 3, 6, 5), None, (1.7, 1.7), torch.float32, ()),
+            ((1, 3, 5, 9), None, (0.6, 0.6), torch.float32, ()),
+            ((2, 3, 7, 9), (11, 13), None, torch.float32, (0,)),
+            ((1, 3, 7, 9), (11, 13), None, torch.float16, ()),
+            ((2, 3, 7, 9), (11, 13), None, torch.float32, (2, 3)),
+            ((2, 3, 6, 5), None, (1.7, 1.7), torch.float32, (2, 3)),
         ],
     )
     async def test_basic(
@@ -6531,15 +6541,22 @@ class TestUpsampleNearest2d:
             model=model, x=x, target=target, dynamic_shapes=dynamic_shapes
         )
 
+        x = torch.rand(1, 32, 7, 9)
+        target = torch.rand(1, 32, 11, 13)
+        dynamic_shapes = make_dynamic_shapes(
+            x={},
+            target={2: "h_out", 3: "w_out"},
+        )
+        await validate_numerical_output(
+            model=model, x=x, target=target, dynamic_shapes=dynamic_shapes
+        )
+
     def test_round_symfloat_size(self) -> None:
-        """Regression for ``upsample_build_output_shape_dynamic``: when
-        the output_size operands are SymInts that come from
-        ``round(SymFloat)`` shape arithmetic — e.g.
-        ``round((num_tokens / aspect_ratio) ** 0.5) * 14`` — the lowering
-        must reshape/cast each (out_h, out_w) operand to rank-1 int32
-        before the concat that builds the output shape. Without the fix,
-        ``coreai.concat`` raises ``ValueError: Operation creation failed``
-        on the mixed-rank / mixed-element-type inputs."""
+        """Regression for out_h/out_w that come from ``round(SymFloat)``
+        shape arithmetic — e.g. ``round((num_tokens / aspect_ratio) ** 0.5) * 14``.
+        They arrive as rank-1 f32 and must be cast to rank-1 si32 before they
+        size the gathered output. Pre-fix, conversion raised ``ValueError:
+        Operation creation failed`` on the mixed-type operands."""
 
         class RoundSymFloatUpsample(nn.Module):
             def forward(self, x: Tensor) -> Tensor:
@@ -6563,30 +6580,22 @@ class TestUpsampleNearest2d:
         # Convert must not raise. Pre-fix this raised ``ValueError:
         # Operation creation failed`` from ``coreai.concat``.
         coreai_program = TorchConverter().add_exported_program(program).to_coreai()
-        # The output_shape concat must take three rank-1 si32 operands —
-        # the (N, C) slice from x's get_shape, plus normalised out_h and
-        # out_w. Pre-fix, out_h/out_w arrived as rank-1 f32 (from
-        # round(SymFloat) arithmetic) which broke the concat verifier.
+        # out_h, out_w come in as rank-1 f32 from round-of-symfloat
+        # arithmetic and are cast to rank-1 si32. The ratio to the dynamic
+        # input size is unknown at compile time, so each spatial dim lowers
+        # to a range of output positions and a gather of source rows.
         filecheck_pattern(
             str(coreai_program),
             check_file="""
                 // CHECK-LABEL: coreai.graph @main
                 // CHECK-SAME:    %[[ARG0:.*]]: tensor<1x3x?x?xf16>
-                //
-                // out_h, out_w come in as rank-1 f32 from round-of-symfloat
-                // arithmetic; the fix casts each to rank-1 si32 to match the
-                // (N, C) slice of get_shape (which is also rank-1 si32):
                 // CHECK:         %[[H:.+]] = coreai.cast {{.*}} : tensor<1xf32> to tensor<1xsi32>
+                // CHECK:         coreai.range {{.*}} -> tensor<?xsi32>
                 // CHECK:         %[[W:.+]] = coreai.cast {{.*}} : tensor<1xf32> to tensor<1xsi32>
-                //
-                // Output-shape concat: non_spatial (rank-1 si32, length 2)
-                // + out_h (rank-1 si32) + out_w (rank-1 si32) → rank-1 si32 length 4:
-                // CHECK:         %[[OUT_SHAPE:.+]] = coreai.concat {{.*}} : (tensor<si32>, tensor<2xsi32>, tensor<1xsi32>, tensor<1xsi32>) -> tensor<4xsi32>
-                //
-                // The shape feeds nearest-neighbor interpolate (whole op
-                // matched on one line because the mode attribute is part of
-                // the same SSA statement):
-                // CHECK:         coreai.interpolate {{.+}}, %[[OUT_SHAPE]], {{.+}} {interpolation_mode = #coreai.interpolation_mode<nearest_neighbor>}
+                // CHECK:         coreai.range {{.*}} -> tensor<?xsi32>
+                // CHECK:         %[[ROWS:.+]] = coreai.gather_along_axis %[[ARG0]]
+                // CHECK:         coreai.gather_along_axis %[[ROWS]]
+                // CHECK-NOT:     coreai.interpolate
             """,
         )
 
