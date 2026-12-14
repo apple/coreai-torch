@@ -6436,6 +6436,67 @@ async def test_cumsum(
     await validate_numerical_output(model=model, x=x, dynamic_shapes=dynamic_shapes)
 
 
+class _LogcumsumexpModel(nn.Module):
+    def __init__(self, dim: int) -> None:
+        super().__init__()
+        self.dim = dim
+
+    def forward(self, x: Tensor) -> Tensor:
+        return torch.logcumsumexp(x, dim=self.dim)
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+@pytest.mark.parametrize(
+    "input_shape,dim,dtype",
+    [
+        ((10,), 0, torch.float32),
+        ((4, 6), 0, torch.float32),
+        ((4, 6), 1, torch.float32),
+        ((3, 4, 5), 0, torch.float32),
+        ((3, 4, 5), 2, torch.float32),
+        ((4, 6), -1, torch.float32),
+        ((4, 6), 0, torch.float16),
+        ((3, 4, 5), -2, torch.float16),
+    ],
+)
+async def test_logcumsumexp(
+    input_shape: tuple[int, ...],
+    dim: int,
+    dtype: torch.dtype,
+    dynamic: bool,
+) -> None:
+    """aten.logcumsumexp(input, dim) -> log(cumsum(exp(input), dim))."""
+    x = torch.randn(input_shape, dtype=dtype) * 4
+    model = _LogcumsumexpModel(dim).eval()
+    dynamic_shapes = {"x": _all_dims_dynamic(x)} if dynamic else None
+    await validate_numerical_output(model=model, x=x, dynamic_shapes=dynamic_shapes)
+
+
+@pytest.mark.parametrize(
+    "x,atol",
+    [
+        # 0-d input
+        (torch.tensor(1.5), 1e-2),
+        # exp(12) overflows fp16, and exp(-8 - 12) underflows it
+        (torch.tensor([-8.0, -8.0, 12.0], dtype=torch.float16), 1e-2),
+        # No finite value to shift by
+        (torch.tensor([-float("inf"), -float("inf")]), 1e-2),
+        # +inf and NaN affect only their own and later positions
+        (torch.tensor([0.0, float("inf")]), 1e-2),
+        (torch.tensor([100.0, float("inf")]), 1e-2),
+        (torch.tensor([0.0, float("nan"), 1.0]), 1e-2),
+        # exp(-1e9) underflows fp32
+        (torch.tensor([-1e9, 0.0]), 1e-2),
+        # Both leading terms underflow: position 1 is log(2) below the exact value
+        (torch.tensor([-110.0, -110.0, 0.0]), math.log(2) + 1e-3),
+    ],
+)
+async def test_logcumsumexp_edge_cases(x: Tensor, atol: float) -> None:
+    """Extreme and non-finite inputs match PyTorch instead of giving -inf or NaN."""
+    model = _LogcumsumexpModel(-1).eval()
+    await validate_numerical_output(model=model, x=x, atol=atol)
+
+
 class TestUpsampleNearest2d:
     """Test suite for aten.upsample_nearest2d.vec → coreai.interpolate (nearest_neighbor)."""
 
