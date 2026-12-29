@@ -1597,13 +1597,9 @@ class TestBitwiseNotIR:
             check_file="""
                 // CHECK-LABEL: module {
                 // CHECK-NEXT:   coreai.graph @main(%[[ARG0:.*]]: tensor<2x3xsi32> {coreai.name = "x"}) -> (tensor<2x3xsi32> {coreai.name = "{{.*}}"}){{.*}} {
-                // CHECK-NEXT:     %[[V0:.*]] = coreai.constant dense<-1.000000e+00> : tensor<f32>
-                // CHECK-NEXT:     %[[V1:.*]] = coreai.constant dense<1.000000e+00> : tensor<f32>
-                // CHECK-NEXT:     %[[V2:.*]] = coreai.cast %[[ARG0]] : tensor<2x3xsi32> to tensor<2x3xf32>
-                // CHECK-NEXT:     %[[V3:.*]] = coreai.decomposable.broadcasting_add %[[V2]], %[[V1]] : (tensor<2x3xf32>, tensor<f32>) -> tensor<2x3xf32>
-                // CHECK-NEXT:     %[[V4:.*]] = coreai.decomposable.broadcasting_mul %[[V3]], %[[V0]] : (tensor<2x3xf32>, tensor<f32>) -> tensor<2x3xf32>
-                // CHECK-NEXT:     %[[V5:.*]] = coreai.cast %[[V4]] : tensor<2x3xf32> to tensor<2x3xsi32>
-                // CHECK-NEXT:     coreai.output %[[V5]] : tensor<2x3xsi32>
+                // CHECK-NEXT:     %[[V0:.*]] = coreai.constant dense<-1> : tensor<si32>
+                // CHECK-NEXT:     %[[V1:.*]] = coreai.decomposable.broadcasting_bitwise_xor %[[ARG0]], %[[V0]] : (tensor<2x3xsi32>, tensor<si32>) -> tensor<2x3xsi32>
+                // CHECK-NEXT:     coreai.output %[[V1]] : tensor<2x3xsi32>
                 // CHECK-NEXT:   }
                 // CHECK-NEXT: }
             """,
@@ -1625,13 +1621,9 @@ class TestBitwiseNotIR:
             check_file="""
                 // CHECK-LABEL: module {
                 // CHECK-NEXT:   coreai.graph @main(%[[ARG0:.*]]: tensor<?x?xsi32> {coreai.name = "x"}) -> (tensor<?x?xsi32> {coreai.name = "{{.*}}"}){{.*}} {
-                // CHECK-NEXT:     %[[V0:.*]] = coreai.constant dense<-1.000000e+00> : tensor<f32>
-                // CHECK-NEXT:     %[[V1:.*]] = coreai.constant dense<1.000000e+00> : tensor<f32>
-                // CHECK-NEXT:     %[[V2:.*]] = coreai.cast %[[ARG0]] : tensor<?x?xsi32> to tensor<?x?xf32>
-                // CHECK-NEXT:     %[[V3:.*]] = coreai.decomposable.broadcasting_add %[[V2]], %[[V1]] : (tensor<?x?xf32>, tensor<f32>) -> tensor<?x?xf32>
-                // CHECK-NEXT:     %[[V4:.*]] = coreai.decomposable.broadcasting_mul %[[V3]], %[[V0]] : (tensor<?x?xf32>, tensor<f32>) -> tensor<?x?xf32>
-                // CHECK-NEXT:     %[[V5:.*]] = coreai.cast %[[V4]] : tensor<?x?xf32> to tensor<?x?xsi32>
-                // CHECK-NEXT:     coreai.output %[[V5]] : tensor<?x?xsi32>
+                // CHECK-NEXT:     %[[V0:.*]] = coreai.constant dense<-1> : tensor<si32>
+                // CHECK-NEXT:     %[[V1:.*]] = coreai.decomposable.broadcasting_bitwise_xor %[[ARG0]], %[[V0]] : (tensor<?x?xsi32>, tensor<si32>) -> tensor<?x?xsi32>
+                // CHECK-NEXT:     coreai.output %[[V1]] : tensor<?x?xsi32>
                 // CHECK-NEXT:   }
                 // CHECK-NEXT: }
             """,
