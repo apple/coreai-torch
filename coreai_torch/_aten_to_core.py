@@ -1580,7 +1580,12 @@ def replace_argmax(values_map: dict[str, Value], node: fx.Node, loc: Location) -
         else:
             numel = coreai.constant([int(np.prod(shape))])
         flat = coreai.reshape(x, numel)
-        return coreai.cast(coreai.shrink_dims(coreai.argmax(flat, 0), [0]), np.int32)
+        result = coreai.argmax(flat, 0)
+        if keepdim and x.type.rank > 0:
+            result = coreai.reshape(result, [1] * x.type.rank)
+        else:
+            result = coreai.shrink_dims(result, [0])
+        return coreai.cast(result, np.int32)
 
     dim = dim + x.type.rank if dim < 0 else dim
     result = coreai.cast(coreai.argmax(x, dim), np.int32)

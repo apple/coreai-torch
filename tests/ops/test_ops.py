@@ -602,9 +602,11 @@ async def test_adaptive_avg_pool2d(
 @pytest.mark.parametrize(
     "shape,dim,keepdim,dtype",
     [
-        # Global argmax (dim=None) - returns scalar index of max in flattened tensor
+        # Global argmax reduces all dimensions.
         ((3, 4), None, False, torch.float32),
         ((2, 3, 4), None, False, torch.float32),
+        ((3, 4), None, True, torch.float32),
+        ((2, 3, 4), None, True, torch.float32),
         # argmax along specific dimensions with keepdim variations
         ((2, 5, 4), 1, True, torch.float32),
         ((2, 5, 4), 1, False, torch.float32),
@@ -631,8 +633,6 @@ async def test_argmax(
             super().__init__()
 
         def forward(self, x: Tensor) -> Tensor:
-            if dim is None:
-                return torch.argmax(x)
             return torch.argmax(x, dim=dim, keepdim=keepdim)
 
     model = ArgmaxModel().eval()
