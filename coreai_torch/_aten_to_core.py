@@ -1970,9 +1970,15 @@ def replace_index_tensor(
 ) -> Value:
     """Converts aten.index.Tensor to coreai.gather_nd."""
     input_val = _get_operand(values_map, node, 0)
-    stacked_info = process_indices_with_transpose(
-        input_val, values_map, node.args[1], loc
-    )
+    if any(
+        idx is not None and idx.meta["val"].dtype == torch.bool for idx in node.args[1]
+    ):
+        indices = expand_boolean_indices(input_val, values_map, node.args[1], loc)
+        stacked_info = process_expanded_indices(input_val, indices, loc)
+    else:
+        stacked_info = process_indices_with_transpose(
+            input_val, values_map, node.args[1], loc
+        )
     result = coreai.gather_nd(
         input=stacked_info.base, indices=stacked_info.stacked_indices
     )

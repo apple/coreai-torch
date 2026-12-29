@@ -5822,6 +5822,44 @@ async def test_squeeze_dims_not_size_one(dims: list[int] | None, dynamic: bool) 
     await validate_numerical_output(model=model, x=x, dynamic_shapes=dynamic_shapes)
 
 
+class TestIndexBoolMask:
+    """A boolean mask selects the positions where it is True."""
+
+    @pytest.mark.parametrize(
+        "index_fn,mask_shape",
+        [
+            (lambda x, mask: x[mask], (3,)),
+            (lambda x, mask: x[:, mask], (4,)),
+            (lambda x, mask: x[:, :, mask], (5,)),
+            (lambda x, mask: x[mask], (3, 4)),
+            (lambda x, mask: x[:, mask], (4, 5)),
+            (lambda x, mask: x[mask], (3, 4, 5)),
+        ],
+    )
+    @pytest.mark.parametrize("constant_mask", [False, True])
+    async def test_mask(
+        self, index_fn: Any, mask_shape: tuple[int, ...], constant_mask: bool
+    ) -> None:
+        mask = torch.zeros(mask_shape, dtype=torch.bool)
+        mask.view(-1)[[0, -1]] = True
+
+        class MaskModel(nn.Module):
+            def forward(self, x: Tensor) -> Tensor:
+                return index_fn(x, mask)
+
+        class MaskInputModel(nn.Module):
+            def forward(self, x: Tensor, mask: Tensor) -> Tensor:
+                return index_fn(x, mask)
+
+        x = torch.rand(3, 4, 5)
+        if constant_mask:
+            await validate_numerical_output(model=MaskModel().eval(), x=x)
+        else:
+            await validate_numerical_output(
+                model=MaskInputModel().eval(), x=x, mask=mask
+            )
+
+
 class TestIndexTensor:
     """Test suite for index.Tensor operation."""
 
