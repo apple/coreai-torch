@@ -751,6 +751,14 @@ class TestBatchNorm:
         dynamic_shapes = make_dynamic_shapes(x={d: dim_names[d] for d in dynamic_dims})
         await validate_numerical_output(model=model, x=x, dynamic_shapes=dynamic_shapes)
 
+    @pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+    async def test_no_affine(self, dtype: torch.dtype) -> None:
+        model = nn.BatchNorm2d(3, affine=False)
+        model.running_mean.data = torch.tensor([0.5, -0.25, 1.0])
+        model.running_var.data = torch.tensor([1.0, 2.0, 0.5])
+        x = torch.rand(2, 3, 8, 8, dtype=dtype)
+        await validate_numerical_output(model=model.eval(), input=x)
+
     @pytest.mark.parametrize(
         "running_var, running_mean, weight",
         [

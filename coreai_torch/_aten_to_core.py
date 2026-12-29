@@ -685,15 +685,17 @@ def replace_batch_norm(
     values_map: dict[str, Value], node: fx.Node, loc: Location
 ) -> OpResultList:
     x = _get_operand(values_map, node, 0)
+    # weight and bias are None for affine=False, but batch_norm needs one value per channel
+    num_channels = node.args[3].meta["val"].shape[0]
     weight = (
         _get_operand(values_map, node, 1)
         if node.args[1] is not None
-        else coreai.constant(1.0)
+        else coreai.constant([1.0] * num_channels)
     )
     bias = (
         _get_operand(values_map, node, 2)
         if node.args[2] is not None
-        else coreai.constant(0.0)
+        else coreai.constant([0.0] * num_channels)
     )
     running_mean, running_var, _momentum, eps = _get_operands(
         values_map, node, [3, 4, 5, 6]
