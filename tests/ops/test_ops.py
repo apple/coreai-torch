@@ -455,12 +455,15 @@ async def test_avg_pool2d(
         (nn.AvgPool1d(3, stride=2, padding=1), (4, 8)),
         # [C, H, W]
         (nn.AvgPool2d(2), (3, 8, 8)),
+        # [C, D, H, W]
+        (nn.AvgPool3d(2), (3, 8, 8, 8)),
+        (nn.AvgPool3d(3, stride=2, padding=1), (2, 6, 8, 10)),
     ],
 )
-async def test_avg_pool2d_unbatched(
+async def test_avg_pool_unbatched(
     pool: nn.Module, input_shape: tuple[int, ...], dynamic: bool
 ) -> None:
-    """avg_pool2d on an input without a batch dim, which PyTorch accepts."""
+    """Average pooling on an input without a batch dim, which PyTorch accepts."""
     x = torch.rand(*input_shape)
 
     class UnbatchedPoolModel(nn.Module):

@@ -513,6 +513,11 @@ def replace_avg_pool3d(
         x.context, "avg_pool_3d", input_names, output_names, op_attributes
     )
 
+    # Pool an unbatched [C, D, H, W] input as a batch of one.
+    unbatched = x.type.rank == 4
+    if unbatched:
+        x = coreai.expand_dims(x, [0])
+
     dyn = RankedTensorType.get_dynamic_size()
     n = x.type.shape[0] if x.type.shape[0] > 0 else dyn
     c = x.type.shape[1] if x.type.shape[1] > 0 else dyn
@@ -594,9 +599,10 @@ def replace_avg_pool3d(
     count_include_pad = coreai.constant(count_include_pad)
     divisor_override = coreai.constant(divisor_override_val, dtype=np.int32)
 
-    return avg_pool3d_composite(
+    pooled = avg_pool3d_composite(
         x, kernel_size, stride, padding, ceil_mode, count_include_pad, divisor_override
     )
+    return coreai.shrink_dims(pooled[0], [0]) if unbatched else pooled
 
 
 def _any_impl(x: Value, axes: list[int], keepdim: bool) -> Value:
