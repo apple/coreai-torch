@@ -956,6 +956,8 @@ async def test_add_sub_scalar_alpha(x: Tensor, op: Any, dynamic: bool) -> None:
     [
         torch.randint(0, 2, (2, 3, 4), dtype=torch.bool),
         torch.randint(0, 2, (2, 3, 4), dtype=torch.int8),
+        torch.tensor([0, 1, 200], dtype=torch.uint8),
+        torch.tensor([0, -1, 16777217], dtype=torch.int32),  # not exact in float32
     ],
 )
 async def test_bitwise_not(x: Tensor, dynamic: bool) -> None:
@@ -968,7 +970,9 @@ async def test_bitwise_not(x: Tensor, dynamic: bool) -> None:
 
     model = BinaryBitwiseNotModel().eval()
     dynamic_shapes = {"x": _all_dims_dynamic(x)} if dynamic else None
-    await validate_numerical_output(model=model, x=x, dynamic_shapes=dynamic_shapes)
+    await validate_numerical_output(
+        model=model, x=x, dynamic_shapes=dynamic_shapes, atol=0, rtol=0
+    )
 
 
 @pytest.mark.parametrize("dynamic", [False, True])

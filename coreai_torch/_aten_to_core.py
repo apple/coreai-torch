@@ -11,7 +11,6 @@ import torch.fx as fx
 from coreai._compiler.dialects import coreai
 from coreai._compiler.ir import (
     Attribute,
-    F32Type,
     F64Type,
     IntegerType,
     Location,
@@ -950,11 +949,9 @@ def replace_bitwise_not(
     x = _get_operand(values_map, node, 0)
     if x.type.element_type == IntegerType.get_signless(1):
         return coreai.not_(x)
-    # -(x + 1): cast to float32, negate, cast back
-    casted_x = coreai.cast(x, F32Type.get())
-    return coreai.cast(
-        coreai.broadcasting_mul(coreai.broadcasting_add(casted_x, 1.0), -1.0),
-        x.type.element_type,
+    # ~x == x ^ -1 (all bits set)
+    return coreai.broadcasting_bitwise_xor(
+        x, coreai.constant(-1, dtype=x.type.element_type)
     )
 
 
