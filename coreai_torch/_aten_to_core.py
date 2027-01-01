@@ -102,7 +102,12 @@ def replace_amax_default(
     values_map: dict[str, Value], node: fx.Node, loc: Location
 ) -> Value:
     x = _get_operand(values_map, node, 0)
-    dims = node.args[1]
+    # A missing or empty dim list reduces over all dims, as in torch.amax.
+    dims = (
+        node.args[1]
+        if len(node.args) > 1 and node.args[1]
+        else list(range(x.type.rank))
+    )
     keepdim = len(node.args) > 2 and bool(node.args[2])
     result = coreai.reduce_max(x, dims)
     return result if keepdim else coreai.shrink_dims(result, dims)
@@ -112,7 +117,12 @@ def replace_amin_default(
     values_map: dict[str, Value], node: fx.Node, loc: Location
 ) -> Value:
     x = _get_operand(values_map, node, 0)
-    dims = node.args[1]
+    # A missing or empty dim list reduces over all dims, as in torch.amin.
+    dims = (
+        node.args[1]
+        if len(node.args) > 1 and node.args[1]
+        else list(range(x.type.rank))
+    )
     keepdim = len(node.args) > 2 and bool(node.args[2])
     result = coreai.reduce_min(x, dims)
     return result if keepdim else coreai.shrink_dims(result, dims)
