@@ -2977,6 +2977,42 @@ def replace_cumsum(values_map: dict[str, Value], node: fx.Node, loc: Location) -
     return coreai.scan(x, np.uint32(dim), False, combiner="sum")
 
 
+def replace_logcumsumexp(
+    values_map: dict[str, Value], node: fx.Node, loc: Location
+) -> Value:
+    """Converts aten.logcumsumexp to m + log(cumsum(exp(x - m))).
+
+    m is the largest finite value on the scan axis, so exp cannot overflow. In
+    fp32, a position more than about 87 below a later maximum can underflow to
+    -inf.
+    """
+    x = _get_operand(values_map, node, 0)
+    input_element_type = x.type.element_type
+    dim = node.args[1]
+    dim = dim + x.type.rank if dim < 0 else dim
+    x, compute_type, use_fp32 = prepare_compute_type_for_norm(
+        x, input_element_type, loc
+    )
+
+    pos_inf = coreai.constant(float("inf"), dtype=compute_type)
+    neg_inf = coreai.constant(float("-inf"), dtype=compute_type)
+    zero = coreai.constant(0.0, dtype=compute_type)
+    # Mask +inf and NaN out of the max, and shift by 0 if no value is finite:
+    # a non-finite shift would evaluate inf - inf.
+    below_inf = coreai.broadcasting_greater(pos_inf, x)
+    max_x = coreai.reduce_max(coreai.broadcasting_where(below_inf, x, neg_inf), [dim])
+    max_x = coreai.broadcasting_where(
+        coreai.broadcasting_equal(max_x, neg_inf), zero, max_x
+    )
+    exp_shifted = coreai.exp(coreai.broadcasting_sub(x, max_x))
+    cum = coreai.scan(exp_shifted, np.uint32(dim), False, combiner="sum")
+    result = coreai.broadcasting_add(coreai.log(cum), max_x)
+
+    if use_fp32:
+        result = coreai.cast(result, input_element_type)
+    return result
+
+
 def replace_upsample_bilinear2d_vec(
     values_map: dict[str, Value], node: fx.Node, loc: Location
 ) -> Value:
@@ -3762,6 +3798,7 @@ _aten_to_core_resolver: dict[str, Callable[..., Any]] = {
     "log10.default": replace_log10,
     "log1p.default": replace_log1p,
     "log2.default": replace_log2,
+    "logcumsumexp.default": replace_logcumsumexp,
     "logical_and.default": replace_binary_logical_ops,
     "logical_not.default": replace_logical_not,
     "logical_or.default": replace_binary_logical_ops,
