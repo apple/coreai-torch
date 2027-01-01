@@ -858,9 +858,15 @@ def replace_binary_ops(
 
     x, y = _get_operands(values_map, node, [0, 1])
     promoted_type = get_promoted_type(x.type, y.type)
+    y = coreai.cast(y, promoted_type)
+    # add and sub take alpha: x + alpha * y, x - alpha * y. It is keyword-only
+    # in the .Tensor overloads and positional in the .Scalar ones.
+    alpha = node.args[2] if len(node.args) > 2 else node.kwargs.get("alpha", 1)
+    if alpha != 1:
+        y = coreai.broadcasting_mul(y, coreai.cast(alpha, promoted_type))
     result = _op_map[get_target(node)](
         x=coreai.cast(x, promoted_type),
-        y=coreai.cast(y, promoted_type),
+        y=y,
     )
     if isinstance(node.meta.get("val"), torch.Tensor):
         target_type = get_output_element_type_from_node(node)

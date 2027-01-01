@@ -898,6 +898,60 @@ async def test_binary_op_scalar_version(
 
 @pytest.mark.parametrize("dynamic", [False, True])
 @pytest.mark.parametrize(
+    "x,y,alpha",
+    [
+        (torch.rand(3, 4), torch.rand(3, 4), 2.0),
+        (torch.rand(3, 4), torch.rand(3, 4), -0.5),
+        (
+            torch.rand(3, 4, dtype=torch.float16),
+            torch.rand(3, 4, dtype=torch.float16),
+            3.0,
+        ),
+        (
+            torch.randint(0, 10, (3, 4), dtype=torch.int32),
+            torch.randint(0, 10, (3, 4), dtype=torch.int32),
+            3,
+        ),
+    ],
+)
+@pytest.mark.parametrize("op", [torch.add, torch.sub])
+async def test_add_sub_alpha(
+    x: Tensor, y: Tensor, alpha: float, op: Any, dynamic: bool
+) -> None:
+    class AddSubAlpha(nn.Module):
+        def forward(self, x: Tensor, y: Tensor) -> Tensor:
+            return op(x, y, alpha=alpha)
+
+    model = AddSubAlpha().eval()
+    dynamic_shapes = (
+        {"x": _all_dims_dynamic(x), "y": _all_dims_dynamic(y)} if dynamic else None
+    )
+    await validate_numerical_output(
+        model=model, x=x, y=y, dynamic_shapes=dynamic_shapes
+    )
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+@pytest.mark.parametrize("x", [torch.rand(3, 4, 5)])
+@pytest.mark.parametrize(
+    "op",
+    [
+        lambda x: torch.ops.aten.add.Scalar(x, 1.5, alpha=2.0),
+        lambda x: torch.ops.aten.sub.Scalar(x, 1.5, alpha=2.0),
+    ],
+)
+async def test_add_sub_scalar_alpha(x: Tensor, op: Any, dynamic: bool) -> None:
+    class AddSubScalarAlpha(nn.Module):
+        def forward(self, x: Tensor) -> Tensor:
+            return op(x)
+
+    model = AddSubScalarAlpha().eval()
+    dynamic_shapes = {"x": _all_dims_dynamic(x)} if dynamic else None
+    await validate_numerical_output(model=model, x=x, dynamic_shapes=dynamic_shapes)
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+@pytest.mark.parametrize(
     "x",
     [
         torch.randint(0, 2, (2, 3, 4), dtype=torch.bool),

@@ -30,7 +30,7 @@ from coreai_torch._utils import (
     get_promoted_type,
 )
 
-from .utils import filecheck_pattern
+from .utils import filecheck_pattern, validate_numerical_output
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -381,6 +381,98 @@ class TestConvertToCoreaiIR:
                 // CHECK-DAG: coreai.constant dense<{{{{.*}}}}> : tensor<6x{coreai_dtype}>
                 // CHECK-DAG: coreai.constant dense<{{{{.*}}}}> : tensor<3x{coreai_dtype}>
             """,
+        )
+
+    @pytest.mark.ir
+    @pytest.mark.parametrize(
+        "dtype,coreai_dtype,values",
+        [
+            pytest.param(torch.int2, "si2", [-2, -1, 0, 1, 1, 0, -1, -2], id="int2"),
+            pytest.param(torch.int4, "si4", [-8, -3, -1, 0, 1, 3, 5, 7], id="int4"),
+            pytest.param(torch.uint2, "ui2", [0, 1, 2, 3, 3, 2, 1, 0], id="uint2"),
+            pytest.param(torch.uint4, "ui4", [0, 1, 4, 7, 8, 11, 14, 15], id="uint4"),
+        ],
+    )
+    def test_sub_byte_integer_constant_model(
+        self, dtype: torch.dtype, coreai_dtype: str, values: list[int]
+    ) -> None:
+        """A raw sub-byte buffer gives the same constant as IntxTensor / UintxTensor."""
+        from coreai_torch._compression._intx import IntxTensor, UintxTensor
+
+        signed = coreai_dtype.startswith("si")
+        nbits = int(coreai_dtype[2:])
+        codes = torch.tensor(values, dtype=torch.int8 if signed else torch.uint8)
+
+        class SubByteConstantModule(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.register_buffer("codes", codes.view(dtype))
+
+            def forward(self, x: Tensor) -> tuple[Tensor, Tensor]:
+                return x, self.codes
+
+        input_tensor = torch.rand(2, 3, dtype=torch.float32)
+        model = SubByteConstantModule().eval()
+
+        def to_ir(packed: Tensor | None = None) -> str:
+            # No run_decompositions: pytest's log capture makes it print the graph,
+            # and torch.fx cannot print sub-byte dtypes.
+            program = torch.export.export(model, args=(input_tensor,))
+            if packed is not None:
+                program.state_dict["codes"] = packed
+            return str(TorchConverter().add_exported_program(program).to_coreai())
+
+        raw_ir = to_ir()
+        filecheck_pattern(
+            raw_ir,
+            check_file=f"""
+                // CHECK: coreai.graph @main(%arg0: tensor<2x3xf32>
+                // CHECK: coreai.constant dense_resource<{{{{.*}}}}> : tensor<8x{coreai_dtype}>
+            """,
+        )
+        subclass = IntxTensor if signed else UintxTensor
+        assert raw_ir == to_ir(subclass.from_unpacked(codes, nbits))
+
+    @pytest.mark.parametrize(
+        "dtype,nbits,signed",
+        [
+            pytest.param(torch.int2, 2, True, id="int2"),
+            pytest.param(torch.int4, 4, True, id="int4"),
+            pytest.param(torch.uint2, 2, False, id="uint2"),
+            pytest.param(torch.uint4, 4, False, id="uint4"),
+        ],
+    )
+    async def test_sub_byte_integer_constant_runtime(
+        self, dtype: torch.dtype, nbits: int, signed: bool
+    ) -> None:
+        """A raw sub-byte buffer reads back from the runtime with its values."""
+        # Covers every value; 21 of them, so the last packed byte is partial.
+        codes = torch.arange(21) % (1 << nbits)
+        if signed:
+            codes -= 1 << (nbits - 1)
+        codes = codes.to(torch.int8 if signed else torch.uint8).reshape(3, 7)
+
+        class SubByteConstantModule(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.register_buffer("codes", codes.view(dtype))
+
+            def forward(self, x: Tensor) -> tuple[Tensor, Tensor]:
+                return x, self.codes
+
+        input_tensor = torch.rand(2, 3, dtype=torch.float32)
+        model = SubByteConstantModule().eval()
+        # No run_decompositions, see test_sub_byte_integer_constant_model.
+        program = torch.export.export(model, args=(input_tensor,))
+        coreai_program = TorchConverter().add_exported_program(program).to_coreai()
+
+        # Expect the byte-typed codes. Outputs are matched by sorted name (b_codes, x).
+        await validate_numerical_output(
+            coreai_program=coreai_program,
+            torch_out=(codes, input_tensor),
+            x=input_tensor,
+            atol=0,
+            rtol=0,
         )
 
     @pytest.mark.ir
