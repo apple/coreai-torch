@@ -20,6 +20,7 @@ from coreai._compiler.ir import (
     ShapedType,
     Value,
 )
+from torch.fx.experimental.symbolic_shapes import statically_known_true
 
 from ._composite_declaration import generate_composite_decl
 from ._custom_to_core import _custom_to_core_resolver
@@ -1585,6 +1586,38 @@ def replace_argmax(values_map: dict[str, Value], node: fx.Node, loc: Location) -
     dim = dim + x.type.rank if dim < 0 else dim
     result = coreai.cast(coreai.argmax(x, dim), np.int32)
     return result if keepdim else coreai.shrink_dims(result, [dim])
+
+
+def replace_as_strided(
+    values_map: dict[str, Value], node: fx.Node, loc: Location
+) -> Value:
+    """Return the input of an as_strided that leaves every element in place.
+
+    PyTorch decomposes global average pooling of a channels-last input to a mean
+    and an as_strided that only restores the channels-last strides. Core AI
+    tensors have no strides, so there is nothing to emit for it. Any other
+    as_strided reads the storage of its input and cannot be lowered.
+    """
+    x, out = node.args[0].meta["val"], node.meta["val"]
+    # The stride of a size-1 dim is never used.
+    in_place = (
+        x.dim() == out.dim()
+        and statically_known_true(x.storage_offset() == out.storage_offset())
+        and all(
+            statically_known_true(x.shape[d] == out.shape[d])
+            and (
+                statically_known_true(x.shape[d] == 1)
+                or statically_known_true(x.stride(d) == out.stride(d))
+            )
+            for d in range(x.dim())
+        )
+    )
+    if not in_place:
+        raise ValueError(
+            "as_strided is only supported when it does not move any element, "
+            f"at node: {node}, name: {node.name}"
+        )
+    return _get_operand(values_map, node, 0)
 
 
 def replace_atan2(values_map: dict[str, Value], node: fx.Node, loc: Location) -> Value:
@@ -3724,6 +3757,7 @@ _aten_to_core_resolver: dict[str, Callable[..., Any]] = {
     "any.dims": replace_any_dims,
     "arange.start_step": replace_arange_start_step,
     "argmax.default": replace_argmax,
+    "as_strided.default": replace_as_strided,
     "asin.default": replace_unary_ops,
     "asinh.default": replace_unary_ops,
     "atan.default": replace_unary_ops,

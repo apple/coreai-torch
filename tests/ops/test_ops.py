@@ -599,6 +599,42 @@ async def test_adaptive_avg_pool2d(
 
 
 @pytest.mark.parametrize("dynamic", [False, True])
+@pytest.mark.parametrize("spatial_rank,output_size", [(2, 1), (2, 2), (3, 1)])
+async def test_adaptive_avg_pool_channels_last(
+    spatial_rank: int, output_size: int, dynamic: bool
+) -> None:
+    """Pool a channels-last input, the layout ConvNeXt and Swin pool over."""
+
+    class ChannelsLastPoolModel(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            pool = nn.AdaptiveAvgPool2d if spatial_rank == 2 else nn.AdaptiveAvgPool3d
+            self.pool = pool(output_size)
+
+        def forward(self, x: Tensor) -> Tensor:
+            return self.pool(x.movedim(-1, 1))
+
+    x = torch.rand(2, *(4, 6, 8)[:spatial_rank], 5)
+    dynamic_shapes = {"x": {0: torch.export.Dim("batch")}} if dynamic else None
+    await validate_numerical_output(
+        model=ChannelsLastPoolModel().eval(), x=x, dynamic_shapes=dynamic_shapes
+    )
+
+
+def test_as_strided_that_moves_elements_raises() -> None:
+    """as_strided with the shape of its input but other strides is a transpose."""
+
+    class AsStridedModel(nn.Module):
+        def forward(self, x: Tensor) -> Tensor:
+            return x.as_strided((4, 4), (1, 4)) * 2
+
+    program = torch.export.export(AsStridedModel(), args=(torch.rand(4, 4),))
+    converter = TorchConverter().add_exported_program(program.run_decompositions())
+    with pytest.raises(ValueError, match="does not move any element"):
+        converter.to_coreai()
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
 @pytest.mark.parametrize(
     "shape,dim,keepdim,dtype",
     [

@@ -31,6 +31,7 @@ This page lists every PyTorch ATen operator that `TorchConverter` lowers to Core
 | `any.default`, `any.dim`, `any.dims` | |
 | `arange.start_step` | |
 | `argmax.default` | |
+| `as_strided.default` | Identity only, as emitted for global average pooling of a channels-last input |
 | `asin.default` | |
 | `asinh.default` | |
 | `atan.default` | |
