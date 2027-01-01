@@ -101,7 +101,7 @@ def _get_coreai_to_torch_dtype() -> dict[Type, torch.dtype]:
         mapping[IntegerType.get_signed(2)] = torch.int2  # type: ignore[attr-defined]
         mapping[IntegerType.get_signed(4)] = torch.int4
     if hasattr(torch, "float4_e2m1fn_x2"):
-        mapping[Float4E2M1FNType.get()]: torch.float4_e2m1fn_x2  # type: ignore[attr-defined]
+        mapping[Float4E2M1FNType.get()] = torch.float4_e2m1fn_x2  # type: ignore[attr-defined]
 
     return mapping
 
