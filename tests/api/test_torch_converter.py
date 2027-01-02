@@ -14,7 +14,7 @@ import torch.nn as nn
 from coreai._compiler.dialects import coreai
 
 from coreai_torch import TorchConverter
-from coreai_torch._utils import get_operand, get_operands
+from coreai_torch._utils import _all_float_operands_are_fp16, get_operand, get_operands
 
 from ..utils import filecheck_pattern
 
@@ -236,3 +236,15 @@ class TestTorchConverterDocs:
                 // CHECK: coreai.graph @main(%{{.*}}: !coreai.image<{{.*}}> {coreai.name = "image"})
             """,
         )
+
+
+def test_fp32_output_does_not_treat_missing_float_tensors_as_fp16():
+    graph = torch.fx.Graph()
+    x = graph.placeholder("x")
+    x.meta["val"] = torch.tensor([1, 1000], dtype=torch.int32)
+    node = graph.call_function(torch.ops.aten.div.Tensor, args=(x, 3.3))
+    node.meta["val"] = torch.tensor([0.3, 303.0], dtype=torch.float32)
+    assert _all_float_operands_are_fp16(node) is False
+
+    node.meta["val"] = torch.tensor([0.3, 303.0], dtype=torch.float16)
+    assert _all_float_operands_are_fp16(node) is True
