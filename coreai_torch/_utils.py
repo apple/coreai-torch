@@ -1009,9 +1009,11 @@ def _is_float_in_float16_range(val: float) -> bool:
 def _all_float_operands_are_fp16(node: fx.Node) -> bool:
     """Return True if every float tensor arg of node is fp16.
 
-    Non-tensor and non-float args are ignored. Returns True when there
-    are no float tensor args.
+    Non-tensor and non-float args are ignored. When the node has no float
+    tensor args, use the node output dtype so an fp32 graph does not store
+    Python float scalars as fp16 constants.
     """
+    saw_float_tensor = False
     for arg in (*node.args, *node.kwargs.values()):
         if isinstance(arg, fx.Node):
             dtype = getattr(arg.meta.get("val"), "dtype", None)
@@ -1019,9 +1021,14 @@ def _all_float_operands_are_fp16(node: fx.Node) -> bool:
             dtype = arg.dtype
         else:
             continue
-        if dtype is not None and dtype.is_floating_point and dtype != torch.float16:
-            return False
-    return True
+        if dtype is not None and dtype.is_floating_point:
+            saw_float_tensor = True
+            if dtype != torch.float16:
+                return False
+    if saw_float_tensor:
+        return True
+    output_dtype = getattr(node.meta.get("val"), "dtype", None)
+    return output_dtype == torch.float16
 
 
 def get_operand(
